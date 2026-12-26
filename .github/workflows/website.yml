@@ -1,0 +1,32 @@
+# Builds the web version from the main project and puts it online. Looks for changes every six hours, or run it by hand.
+name: Website
+on:
+  workflow_dispatch:
+  push: { branches: [main] }
+  schedule: [{ cron: "17 */6 * * *" }]
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: website, cancel-in-progress: true }
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: { name: github-pages, url: "${{ steps.put.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { repository: jawakar01/still-got-time, ref: main }
+      - name: See if anything changed
+        id: new
+        run: |
+          now="$(git rev-parse HEAD)"; live="$(curl -sf https://still-got-time.github.io/version.txt || true)"
+          if [ "$now" != "$live" ] || [ "${{ github.event_name }}" != schedule ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v7
+        if: steps.new.outputs.yes
+        with: { node-version: 24, cache: npm }
+      - if: steps.new.outputs.yes
+        run: npm ci && npm run check && npm run build && cp docs/images/share.jpg dist/ && git rev-parse HEAD > dist/version.txt
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.new.outputs.yes
+        with: { path: dist }
+      - id: put
+        if: steps.new.outputs.yes
+        uses: actions/deploy-pages@v5
