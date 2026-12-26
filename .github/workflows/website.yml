@@ -24,6 +24,12 @@ jobs:
         with: { node-version: 24, cache: npm }
       - if: steps.new.outputs.yes
         run: npm ci && npm run check && npm run build && cp docs/images/share.jpg dist/ && git rev-parse HEAD > dist/version.txt
+      - name: Only let the page load its own files, and send nothing to other sites
+        if: steps.new.outputs.yes
+        run: |
+          rules="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'"
+          sed -i "s#<meta charset=\"utf-8\">#<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$rules\"><meta name=\"referrer\" content=\"no-referrer\">#" dist/index.html
+          grep -q Content-Security-Policy dist/index.html
       - uses: actions/upload-pages-artifact@v5
         if: steps.new.outputs.yes
         with: { path: dist }
