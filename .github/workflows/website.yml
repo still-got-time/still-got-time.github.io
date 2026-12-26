@@ -1,43 +1,95 @@
-# Builds the web version from the main project and puts it online. Looks for changes every six hours, or run it by hand.
+# Builds the web version from the main project and deploys it to GitHub Pages.
 name: Website
+
 on:
   workflow_dispatch:
     inputs:
-      version: { description: "To go back: the last good commit of the main project. Leave empty for the newest.", required: false, default: "" }
-  push: { branches: [main] }
-  schedule: [{ cron: "17 */6 * * *" }]
-permissions: { contents: read, pages: write, id-token: write }
-concurrency: { group: website, cancel-in-progress: true }
-env: { SITE: "https://still-got-time.github.io", SMOKE_CHANNEL: chrome }
+      version:
+        description: "To go back: the last good commit of the main project. Leave empty for the newest."
+        required: false
+        default: ""
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: website
+  cancel-in-progress: true
+
+env:
+  SITE: "https://still-got-time.github.io"
+  SMOKE_CHANNEL: chrome
+
 jobs:
   website:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: { name: github-pages, url: "${{ steps.put.outputs.page_url }}" }
+    environment:
+      name: github-pages
+      url: "${{ steps.put.outputs.page_url }}"
     steps:
       - uses: actions/checkout@v7
-        with: { repository: jawakar01/still-got-time, ref: "${{ inputs.version || 'main' }}" }
-      - name: See if anything changed
+        with:
+          repository: jawakar01/still-got-time
+          ref: "${{ inputs.version || 'main' }}"
+
+      # Scheduled runs stop here when the live site already has the newest commit.
+      - name: Compare with the deployed commit
         id: new
         run: |
-          now="$(git rev-parse HEAD)"; live="$(curl -sf "$SITE/version.txt" || true)"; echo "commit=$now" >> "$GITHUB_OUTPUT"
-          if [ "$now" != "$live" ] || [ "${{ github.event_name }}" != schedule ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
+          now="$(git rev-parse HEAD)"
+          live="$(curl -sf "$SITE/version.txt" || true)"
+          echo "commit=$now" >> "$GITHUB_OUTPUT"
+          if [ "$now" != "$live" ] || [ "${{ github.event_name }}" != schedule ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v7
         if: steps.new.outputs.yes
-        with: { node-version: 24, cache: npm }
-      - if: steps.new.outputs.yes
-        run: npm ci && npm run check && npm run build:web && git rev-parse HEAD > dist/version.txt
-      - name: Use it in a real browser before anyone else does
-        if: steps.new.outputs.yes
-        run: grep -q Content-Security-Policy dist/index.html && node test/smoke.mjs dist chromium
-      - uses: actions/upload-pages-artifact@v5
-        if: steps.new.outputs.yes
-        with: { path: dist }
-      - id: put
-        if: steps.new.outputs.yes
-        uses: actions/deploy-pages@v5
-      - name: Use the live site
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check and build
         if: steps.new.outputs.yes
         run: |
-          for i in $(seq 30); do [ "$(curl -sf "$SITE/version.txt?$i")" = "${{ steps.new.outputs.commit }}" ] && break; sleep 10; done
-          node test/smoke.mjs "$SITE" chromium || { sleep 60; node test/smoke.mjs "$SITE" chromium; }
+          npm ci
+          npm run check
+          npm run build:web
+          git rev-parse HEAD > dist/version.txt
+
+      - name: Smoke test the build in Chrome
+        if: steps.new.outputs.yes
+        run: |
+          grep -q Content-Security-Policy dist/index.html
+          node test/smoke.mjs dist chromium
+
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.new.outputs.yes
+        with:
+          path: dist
+
+      - name: Deploy
+        id: put
+        if: steps.new.outputs.yes
+        uses: actions/deploy-pages@v5
+
+      - name: Smoke test the live site
+        if: steps.new.outputs.yes
+        run: |
+          # GitHub Pages can keep serving the old version for a few minutes.
+          for i in $(seq 30); do
+            live="$(curl -sf "$SITE/version.txt?$i" || true)"
+            [ "$live" = "${{ steps.new.outputs.commit }}" ] && break
+            sleep 10
+          done
+          node test/smoke.mjs "$SITE" chromium || {
+            sleep 60
+            node test/smoke.mjs "$SITE" chromium
+          }
