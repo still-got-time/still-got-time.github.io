@@ -2,37 +2,42 @@
 name: Website
 on:
   workflow_dispatch:
+    inputs:
+      version: { description: "To go back: the last good commit of the main project. Leave empty for the newest.", required: false, default: "" }
   push: { branches: [main] }
   schedule: [{ cron: "17 */6 * * *" }]
 permissions: { contents: read, pages: write, id-token: write }
 concurrency: { group: website, cancel-in-progress: true }
+env: { SITE: "https://still-got-time.github.io", SMOKE_CHANNEL: chrome }
 jobs:
   website:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: { name: github-pages, url: "${{ steps.put.outputs.page_url }}" }
     steps:
       - uses: actions/checkout@v7
-        with: { repository: jawakar01/still-got-time, ref: main }
+        with: { repository: jawakar01/still-got-time, ref: "${{ inputs.version || 'main' }}" }
       - name: See if anything changed
         id: new
         run: |
-          now="$(git rev-parse HEAD)"; live="$(curl -sf https://still-got-time.github.io/version.txt || true)"
+          now="$(git rev-parse HEAD)"; live="$(curl -sf "$SITE/version.txt" || true)"; echo "commit=$now" >> "$GITHUB_OUTPUT"
           if [ "$now" != "$live" ] || [ "${{ github.event_name }}" != schedule ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v7
         if: steps.new.outputs.yes
         with: { node-version: 24, cache: npm }
       - if: steps.new.outputs.yes
-        run: npm ci && npm run check && npm run build && cp docs/images/share.jpg dist/ && git rev-parse HEAD > dist/version.txt
-      - name: Only let the page load its own files, and send nothing to other sites
+        run: npm ci && npm run check && npm run build:web && git rev-parse HEAD > dist/version.txt
+      - name: Use it in a real browser before anyone else does
         if: steps.new.outputs.yes
-        run: |
-          rules="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'"
-          sed -i "s#<meta charset=\"utf-8\">#<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$rules\"><meta name=\"referrer\" content=\"no-referrer\">#" dist/index.html
-          grep -q Content-Security-Policy dist/index.html
+        run: grep -q Content-Security-Policy dist/index.html && node test/smoke.mjs dist chromium
       - uses: actions/upload-pages-artifact@v5
         if: steps.new.outputs.yes
         with: { path: dist }
       - id: put
         if: steps.new.outputs.yes
         uses: actions/deploy-pages@v5
+      - name: Use the live site
+        if: steps.new.outputs.yes
+        run: |
+          for i in $(seq 30); do [ "$(curl -sf "$SITE/version.txt?$i")" = "${{ steps.new.outputs.commit }}" ] && break; sleep 10; done
+          node test/smoke.mjs "$SITE" chromium || { sleep 60; node test/smoke.mjs "$SITE" chromium; }
